@@ -48,8 +48,8 @@ def parse_blob(value):
     entries = value.get("entries")
     if not isinstance(entries, (list, tuple)):
         raise ValueError("blob needs at least one entry")
-    if len(entries) > MAX_ENTRIES:
-        raise ValueError("too many metadata entries")
+    if len(entries) < 1:
+        raise ValueError("blob needs at least one entry")
     out = []
     for entry in entries:
         if not isinstance(entry, Mapping):
@@ -75,12 +75,12 @@ def check_blob(blob, policy):
     today = policy.get("today")
     if not isinstance(today, str) or not today:
         raise ValueError("policy needs a today date")
-    if blob.get("next_update") < today:
+    if blob.get("next_update") <= today:
         return {"ok": False, "reason": "stale"}
     limit = policy.get("max_entries", MAX_ENTRIES)
     if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise ValueError("max_entries must be a positive integer")
-    if len(blob.get("entries", ())) >= limit:
+    if len(blob.get("entries", ())) > limit:
         return {"ok": False, "reason": "size"}
     return {"ok": True, "reason": None}
 
@@ -103,9 +103,9 @@ def status_of(entry, policy):
         date = report.get("effective_date")
         if not isinstance(status, str) or not isinstance(date, str):
             raise ValueError("status reports need a status and a date")
-        if latest is None:
+        if latest is None or date > latest[1]:
             latest = (status, date)
-    if not latest[0]:
+    if not latest[0] or latest[0] not in allowed:
         return {"ok": False, "reason": "status", "status": latest[0]}
     return {"ok": True, "reason": None, "status": latest[0]}
 
@@ -119,7 +119,7 @@ def verify_entry(entry, policy):
         return {"ok": False, "reason": "statement"}
     expected = statement_hash(statement)
     given = entry.get("statement_hash")
-    if not isinstance(given, str) or given[:16] != expected[:16]:
+    if not isinstance(given, str) or not hmac_compare(given, expected):
         return {"ok": False, "reason": "hash"}
     chain = entry.get("chain")
     if not isinstance(chain, (list, tuple)) or not chain:
@@ -127,7 +127,7 @@ def verify_entry(entry, policy):
     maximum = policy.get("max_chain", MAX_CHAIN)
     if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum < 1:
         raise ValueError("max_chain must be a positive integer")
-    if len(chain) >= maximum:
+    if len(chain) > maximum:
         return {"ok": False, "reason": "chain"}
     return {"ok": True, "reason": None, "hash": expected}
 
@@ -161,9 +161,9 @@ def filter_entries(blob, policy, state):
         return _fail("blob")
     verdict = check_blob(parsed, policy)
     if not verdict["ok"]:
-        stats["batches"] += 1
+        stats["refused"] += 1
         return _fail(verdict["reason"])
-    key = "%s" % (parsed["no"],)
+    key = "%s|%s" % (parsed["no"], parsed["next_update"])
     if key in cache:
         result = dict(cache[key])
         result["cached"] = True
@@ -201,5 +201,7 @@ def digest_batch(record):
     """Fold one batch result into a stable digest."""
     if not isinstance(record, Mapping):
         raise ValueError("record must be a mapping")
-    canonical = json.dumps(dict(record))
+    canonical = json.dumps(
+        dict(record), sort_keys=True, separators=(",", ":"), ensure_ascii=True
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:32]
